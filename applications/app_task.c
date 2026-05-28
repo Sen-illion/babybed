@@ -5,6 +5,7 @@
 #include "app_risk.h"
 #include "app_proto.h"
 #include "vision_i2c.h"
+#include "app_aht20.h"
 
 #define APP_LED_PIN                  GET_PIN(16, 5)
 
@@ -89,10 +90,7 @@ static app_risk_result_t app_risk_fusion_with_vision(app_risk_result_t base_risk
 
 static void th_env_entry(void *parameter)
 {
-    rt_int32_t base_temp = 2600;
-    rt_int32_t base_humi = 5200;
-    rt_int32_t base_smoke = 25;
-    rt_int32_t idx = 0;
+    app_aht20_data_t aht20;
     app_env_msg_t msg;
 
     RT_UNUSED(parameter);
@@ -100,23 +98,27 @@ static void th_env_entry(void *parameter)
     while (1)
     {
         msg.env.ts_ms = app_now_ms();
-        msg.env.temp_centi_c = base_temp + ((idx % 8) - 4) * 12;
-        msg.env.humi_centi_pct = base_humi + ((idx % 10) - 5) * 30;
-        msg.env.smoke_ppm = base_smoke + (idx % 5) * 3;
 
-        /* Inject a periodic abnormal sample to test risk flow */
-        if ((idx % 25) == 0)
+        if (app_aht20_read(&aht20) == RT_EOK && aht20.valid)
         {
-            msg.env.humi_centi_pct = 8200;
+            msg.env.temp_centi_c = (rt_int32_t)(aht20.temperature * 100.0f);
+            msg.env.humi_centi_pct = (rt_int32_t)(aht20.humidity * 100.0f);
         }
+        else
+        {
+            msg.env.temp_centi_c = 0;
+            msg.env.humi_centi_pct = 0;
+            rt_kprintf("[env] aht20 read failed\r\n");
+        }
+
+        msg.env.smoke_ppm = 0;
 
         if (rt_mq_send(g_mq_env, &msg, sizeof(msg)) != RT_EOK)
         {
             rt_kprintf("[env] mq full, drop sample\r\n");
         }
 
-        idx++;
-        rt_thread_mdelay(1000);
+        rt_thread_mdelay(2000);
     }
 }
 
@@ -265,6 +267,11 @@ rt_err_t app_task_init(void)
         return -RT_ENOMEM;
     }
     rt_thread_startup(th);
+
+    if (app_aht20_init(APP_AHT20_DEFAULT_BUS_NAME) != RT_EOK)
+    {
+        rt_kprintf("[task] app_aht20_init failed\r\n");
+    }
 
     if (vision_i2c_start() != RT_EOK)
     {
